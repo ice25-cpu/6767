@@ -47,7 +47,7 @@ async function loadLive() {
     .filter(bus => validRoute(bus.number) && Number.isInteger(bus.seconds) && bus.seconds > 0 && bus.seconds <= 10800)
     .map(bus => {
       const at = updated + bus.seconds * 1000;
-      return { number: bus.number, at, time: Math.floor(at / 60000) + 540, live: true };
+      return { number: bus.number, at };
     });
   return { updated, arrivals };
 }

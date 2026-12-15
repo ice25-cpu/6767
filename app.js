@@ -1,238 +1,272 @@
 'use strict';
 
 const byId = id => document.getElementById(id);
-const screens = document.querySelectorAll('[data-screen]');
-const delays = document.querySelectorAll('[data-delay]');
+const picker = byId('bus-picker');
+const slider = byId('delay');
+const busJourney = document.querySelector('.arrival');
+const busTrack = document.querySelector('.bus-track');
+const movingBus = document.querySelector('.bus-approach');
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const form = byId('register');
 const field = byId('scheduled');
-
-// 날짜가 바뀌어도 이미 선택한 버스의 시각은 그대로 둔다.
+const minute = 60000;
+const koreaOffset = 9 * 60;
 const day = 24 * 60;
-const now = () => Math.floor(Date.now() / 60000) + 9 * 60; // 한국 표준시
-const twoDigits = number => String(number).padStart(2, '0');
-function clock(minutes) {
-  const time = (minutes % day + day) % day;
-  return twoDigits(Math.floor(time / 60)) + ':' + twoDigits(time % 60);
+
+const koreanMinutes = (at = Date.now()) => Math.floor(at / minute) + koreaOffset;
+function clock(at) {
+  const value = koreanMinutes(at) % day;
+  return String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
 }
 
-function parseTime(value, current) {
+function parseTime(value) {
   const match = value.match(/^(\d{1,2}):?(\d\d)$/);
   if (!match || +match[1] > 23 || +match[2] > 59) return null;
-  let target = current - current % day + Number(match[1]) * 60 + Number(match[2]);
-  // 밤 11시대에 등록하는 00시 버스는 다음 날로 계산한다.
-  if (current % day >= 23 * 60 && Number(match[1]) === 0) target += day;
-  return target;
+  const current = koreanMinutes();
+  const hour = Number(match[1]);
+  let target = current - current % day + hour * 60 + Number(match[2]);
+  if (current % day >= 23 * 60 && hour === 0) target += day;
+  return (target - koreaOffset) * minute;
 }
 
-function calculate(current, scheduled, extra) {
-  const leave = scheduled - trip.walk - trip.buffer;
-  const finish = leave - trip.pack;
-  const arrival = current + extra + trip.pack + trip.walk;
-  const margin = scheduled - arrival;
-  const status = margin >= trip.buffer ? 'ready' : margin >= 0 ? 'tight' : 'late';
-  return { leave, finish, arrival, margin, status };
+const opened = Date.now();
+const asSamples = rows => rows.map(bus => ({
+  ...bus, at: Math.floor(opened / minute) * minute + bus.after * minute, mode: 'sample'
+}));
+let samples = asSamples(sampleBuses);
+let arrivals = [];
+let snapshot = 0;
+let refreshing = false;
+let refreshed = false;
+let hasError = false;
+let refreshTimer;
+let options = new Map();
+let pinned = null;
+const restored = readTime(koreanMinutes(opened));
+let customAt = restored === null ? null : (restored - koreaOffset) * minute;
+if (customAt !== null) pinned = { at: customAt, mode: 'manual' };
+let selected = pinned;
+
+function optionKey(bus) {
+  return bus.mode + ':' + (bus.number || '') + ':' + bus.at;
 }
 
-const opened = now();
-const timedSamples = list => list.map(bus => ({ ...bus, time: opened + bus.after }));
-let buses = timedSamples(sampleBuses);
-// 첫 시연은 와이어프레임의 '5분 더' 상태. 새 시각을 고르면 '지금 정리'부터 시작한다.
-const restored = readTime(opened);
-let selectedBus = restored === null ? buses[2] : null;
-let scheduled = restored ?? selectedBus.time;
-let extra = restored === null ? 5 : 0;
-let liveData;
-let liveRequest = 0;
-
-function showResult() {
-  const current = now();
-  const empty = scheduled === null;
-  byId('now').textContent = clock(current);
-  const sampleMode = byId('list-view').hidden ? selectedBus && !selectedBus.live : byId('live').hidden;
-  byId('source').textContent = sampleMode ? '시연용 데이터' : '도보 추정치';
-  byId('chosen-label').textContent = (selectedBus ? selectedBus.number + '번' : '버스') + ' 도착 예정';
-  byId('chosen-time').textContent = empty ? '--:--' : clock(scheduled);
-  for (const button of delays) {
-    button.setAttribute('aria-pressed', String(!empty && Number(button.dataset.delay) === extra));
-  }
-  if (empty) {
-    document.body.dataset.status = 'empty';
-    byId('scenario').textContent = '버스 시각을 입력해 주세요.';
-    byId('estimate').textContent = '시각 등록 또는 버스 목록에서 선택';
-    byId('balance').textContent = '';
-    byId('finish').textContent = byId('leave').textContent = '--:--';
-    byId('overdue').hidden = true;
-    return;
-  }
-  const result = calculate(current, scheduled, extra);
-  document.body.dataset.status = result.status;
-  byId('scenario').textContent = extra ? extra + '분 더 하면' : '지금 정리하면';
-  byId('balance').textContent = result.margin < 0 ? -result.margin + '분 늦음'
-    : result.margin === 0 ? '여유 0분' : result.margin + '분 여유';
-  byId('estimate').textContent = '예상 도착 ' + clock(result.arrival) + '  ·  버스 ' + clock(scheduled)
-    + (selectedBus?.live ? ' 예정' : '');
-  byId('finish').textContent = clock(result.finish);
-  byId('leave').textContent = clock(result.leave);
-  byId('overdue').hidden = current <= result.finish;
+function liveBuses(now = Date.now()) {
+  return now - snapshot > 120000 ? [] : arrivals.filter(bus => bus.at > now);
 }
 
-function displayBuses(target, list) {
-  target.replaceChildren();
-  for (const bus of list) {
-    const row = document.createElement('button');
-    const selected = selectedBus?.number === bus.number && scheduled === bus.time && selectedBus.live === bus.live;
-    row.setAttribute('aria-pressed', String(selected));
-    row.innerHTML = '<svg><use href="#bus"/></svg><b></b><small></small><time></time>' +
-      '<svg><use href="#' + (selected ? 'check' : 'next') + '"/></svg>';
-    row.querySelector('b').textContent = bus.number + '번';
-    row.querySelector('time').textContent = clock(bus.time);
-    if (bus.live) {
-      const minutes = Math.floor((bus.at - Date.now()) / 60000);
-      row.querySelector('small').textContent = minutes ? minutes + '분 후' : '잠시 후';
+function chooseBus(now, plan) {
+  if (pinned) return pinned;
+  const live = liveBuses(now);
+  if (live.includes(selected)) return selected;
+  const threshold = now + (plan.walk + plan.pack + trip.buffer) * minute;
+  if (live.length) return live.find(bus => bus.at >= threshold) || live[0];
+  // 실시간 확인 전까지는 계산 결과를 시연으로 구분해 표시한다.
+  return samples.find(bus => bus.at >= threshold) || samples.find(bus => bus.at > now) || samples[2];
+}
+
+function put(id, value) {
+  const node = byId(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function drawOptions() {
+  options = new Map();
+  const groups = [];
+  const selectedKey = selected ? optionKey(selected) : '';
+  const live = liveBuses();
+  const upcoming = bus => bus.number + '번 · ' + clock(bus.at);
+  const appendGroup = (label, buses, labelFor) => {
+    if (!buses.length) return;
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const bus of buses) {
+      const key = optionKey(bus);
+      options.set(key, bus);
+      group.append(new Option(labelFor(bus), key));
     }
-    row.onclick = () => {
-      if (bus.live && (bus.at <= Date.now() || Date.now() - liveData.updated > 120000)) return showLive();
-      choose(bus.time, bus);
-    };
-    target.append(row);
-  }
-}
-
-function listMode(live) {
-  byId('list-title').textContent = live ? '실시간 도착 예정' : '샘플 5개';
-  byId('toggle-live').textContent = live ? '샘플 보기' : '실시간 조회';
-  byId('samples').hidden = live;
-  byId('live').hidden = !live;
-  byId('source').textContent = live ? '도보 추정치' : '시연용 데이터';
-}
-
-function showSamples() {
-  liveRequest++;
-  liveData = null;
-  listMode(false);
-  displayBuses(byId('samples'), buses);
-}
-
-function renderLive() {
-  const upcoming = liveData.arrivals.filter(bus => bus.at > Date.now());
-  const stamp = clock(Math.floor(liveData.updated / 60000) + 540);
-  byId('live-status').textContent = upcoming.length
-    ? '대구 버스정보 · ' + stamp + ' 기준'
-    : '현재 도착 정보가 없어요. 시각을 직접 입력해 주세요.';
-  displayBuses(byId('arrivals'), upcoming);
-}
-
-async function showLive() {
-  const requestId = ++liveRequest;
-  listMode(true);
-  liveData = null;
-  byId('arrivals').replaceChildren();
-  byId('live-status').textContent = '도착 예정 시각을 확인하고 있어요.';
-  try {
-    const data = await loadLive();
-    if (requestId !== liveRequest) return;
-    liveData = data;
-    renderLive();
-  } catch {
-    if (requestId === liveRequest) byId('live-status').textContent =
-      '지금은 조회할 수 없어요. 샘플을 고르거나 시각을 등록해 주세요.';
-  }
-}
-
-byId('toggle-live').onclick = () => byId('live').hidden ? showLive() : showSamples();
-
-const tip = '24시간제로 입력하세요. 예) 2250 또는 22:50';
-function showScreen(name) {
-  for (const tab of document.querySelectorAll('nav button')) {
-    if (tab.dataset.screen === name) tab.setAttribute('aria-current', 'page');
-    else tab.removeAttribute('aria-current');
-  }
-  for (const sheet of document.querySelectorAll('.sheet')) sheet.hidden = sheet.id !== name + '-view';
-  document.body.dataset.screen = name;
-  if (name === 'register') {
-    field.value = scheduled === null ? '' : clock(scheduled);
-    field.removeAttribute('aria-invalid');
-    byId('hint').textContent = tip;
-    field.focus();
-    field.select();
-  }
-  if (name === 'list') showSamples();
-  else {
-    liveRequest++;
-    liveData = null;
-    byId('live').hidden = true;
-  }
-  showResult();
-}
-
-function choose(time, bus = null) {
-  selectedBus = bus;
-  scheduled = time;
-  saveTime(bus ? null : time);
-  extra = 0;
-  showScreen('home');
-}
-
-for (const button of screens) button.onclick = () => showScreen(button.dataset.screen);
-for (const button of delays) {
-  button.onclick = () => {
-    if (scheduled === null) return showScreen('register');
-    extra = Number(button.dataset.delay);
-    showResult();
+    groups.push(group);
   };
+  appendGroup('실시간 도착 예정', live, upcoming);
+  appendGroup('시연용 버스', samples, bus => upcoming(bus) + ' (샘플)');
+  if (customAt !== null) {
+    appendGroup('직접 등록', [{ mode: 'manual', at: customAt }], bus => clock(bus.at) + ' · 직접 입력');
+  }
+  if (selected && !options.has(selectedKey)) {
+    appendGroup('이전 선택', [selected], bus => upcoming(bus) + ' (갱신 필요)');
+  }
+  picker.replaceChildren(...groups);
+  picker.value = selectedKey;
 }
 
-field.oninput = () => {
+function timeLabel(milliseconds, countdown = false) {
+  if (milliseconds < 0) return '예정 시각 지남';
+  const seconds = Math.floor(milliseconds / 1000);
+  if (seconds < 60) return countdown ? seconds + '초 후' : '1분 미만';
+  return Math.floor(seconds / 60) + '분' + (countdown ? ' 후' : '');
+}
+
+function render() {
+  const now = Date.now();
+  const plan = walkingPlan();
+  const extra = Number(slider.value);
+  const bus = chooseBus(now, plan);
+  const changedBus = bus !== selected;
+  if (changedBus) {
+    selected = bus;
+    if (options.has(optionKey(bus))) picker.value = optionKey(bus);
+    else drawOptions();
+  }
+  const activeLive = !!liveBuses(now).length;
+  const mode = bus.mode;
+  const expired = mode === 'live' && !liveBuses(now).includes(bus) && bus.at >= now;
+  const delta = bus.at - now;
+  const walk = plan.walk;
+  const pack = plan.pack;
+  const arrival = now + (extra + walk + pack) * minute;
+  const margin = bus.at - arrival;
+  const finish = bus.at - (trip.buffer + walk + pack) * minute;
+  const leave = bus.at - (trip.buffer + walk) * minute;
+  const ready = margin >= trip.buffer * minute;
+  const note = activeLive ? '실시간 · ' + clock(snapshot) : !refreshed ? '실시간 확인 중'
+    : hasError ? '연결 지연 · 샘플 제공' : '운행 정보 없음 · 샘플 제공';
+
+  byId('arrival-source').dataset.live = String(activeLive);
+  const sourceText = byId('arrival-source').lastElementChild;
+  if (sourceText.textContent !== note) sourceText.textContent = note;
+  put('now', clock(now));
+  put('extra', extra + '분');
+  slider.style.setProperty('--fill', (extra / Number(slider.max) * 100) + '%');
+  slider.setAttribute('aria-valuetext', !extra ? '지금 출발 준비' : extra + '분 더 머물기');
+  put('walking', routeDistance === null ? '도보 약 ' + walk + '분' : walk ? '남은 도보 약 ' + walk + '분' : '정류장 근처');
+  put('arrival-caption', mode === 'sample' ? '샘플 버스 도착 예정' : mode === 'manual' ? '입력한 버스 시각' : '버스 도착 예정');
+  put('countdown', expired ? '정보 갱신 필요' : timeLabel(delta, true));
+  busJourney.dataset.bus = String(!expired);
+  busJourney.dataset.arriving = String(!expired && delta >= 0 && delta < minute);
+  const progress = Math.max(0, Math.min(1, 1 - delta / (20 * minute)));
+  busTrack.style.setProperty('--arrival-progress', progress * 100 + '%');
+  if (changedBus && !expired && !reduceMotion.matches && movingBus.animate) {
+    movingBus.animate([{ opacity: .6, transform: 'translateX(-13px)' }, { opacity: 1 }], { duration: 520, easing: 'ease-out' });
+  }
+
+  document.body.dataset.status = expired ? 'unknown' : ready ? 'ready' : margin >= 0 ? 'tight' : 'late';
+  const duration = timeLabel(Math.abs(margin));
+  const title = margin === 0 ? '여유 0분' : margin < 0 ? duration + ' 늦음' : duration + ' 여유';
+  put('balance', expired ? '새 도착 정보를 확인해 주세요' : title);
+  put('estimate', expired ? '목록에서 다른 버스를 선택할 수 있어요' :
+    '내 도착 ' + clock(arrival) + ' · 버스 ' + clock(bus.at) + (mode === 'sample' ? ' (샘플)' : ''));
+  put('finish-label', pack ? '작업 마감' : '남은 도보');
+  put('leave-label', pack ? '교실 출발 마감' : '도보 출발 마감');
+  put('finish', pack ? (expired ? '—' : clock(finish)) : '약 ' + walk + '분');
+  put('leave', expired ? '—' : clock(leave));
+}
+
+function applySnapshot(data) {
+  snapshot = data.updated;
+  arrivals = data.arrivals.map(bus => ({ number: bus.number, at: bus.at, mode: 'live' }));
+  const previous = pinned || selected;
+  if (previous?.mode === 'live' && previous.at >= Date.now()) {
+    const matches = liveBuses().filter(bus => bus.number === previous.number);
+    // 같은 노선의 다음 차량으로 임의 변경하지 않는다.
+    const nearest = matches.sort((a,b) => Math.abs(a.at - previous.at) - Math.abs(b.at - previous.at))[0];
+    if (nearest && Math.abs(nearest.at - previous.at) <= 2 * minute) {
+      if (pinned) pinned = nearest;
+      else selected = nearest;
+    }
+  }
+}
+
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  const wait = !snapshot || hasError ? 30000 : Math.max(12000, snapshot + 97000 - Date.now());
+  if (!document.hidden) refreshTimer = setTimeout(refresh, wait);
+}
+
+async function refresh() {
+  if (refreshing || document.hidden) return;
+  clearTimeout(refreshTimer);
+  refreshing = true;
+  try {
+    applySnapshot(await loadLive());
+    hasError = false;
+  } catch {
+    hasError = true;
+  } finally {
+    refreshed = true;
+    refreshing = false;
+    render();
+    drawOptions();
+    scheduleRefresh();
+  }
+}
+
+function setManual(open) {
+  form.hidden = !open;
+  byId('edit-time').setAttribute('aria-expanded', String(open));
+  put('hint', '');
   field.removeAttribute('aria-invalid');
-  byId('hint').textContent = tip;
+  if (open) {
+    field.value = customAt === null ? '' : clock(customAt);
+    field.focus();
+  }
+}
+
+picker.onchange = () => {
+  const bus = options.get(picker.value);
+  if (!bus) return;
+  pinned = bus;
+  if (bus.mode !== 'manual') {
+    customAt = null;
+    saveTime(null);
+  }
+  render();
+  drawOptions();
 };
-byId('clear').onclick = () => {
-  field.value = '';
-  field.focus();
-  field.oninput();
-};
-byId('register').onsubmit = event => {
+byId('edit-time').onclick = () => setManual(form.hidden);
+byId('cancel-time').onclick = () => { setManual(false); byId('edit-time').focus(); };
+field.oninput = () => { put('hint', ''); field.removeAttribute('aria-invalid'); };
+form.onsubmit = event => {
   event.preventDefault();
-  const value = field.value.trim();
-  if (!value) return choose(null);
-  const time = parseTime(value, now());
-  if (time === null) {
-    byId('hint').textContent = '00:00부터 23:59 사이의 시각을 입력해 주세요.';
+  const text = field.value.trim();
+  const at = text ? parseTime(text) : null;
+  if (text && at === null) {
+    put('hint', '00:00~23:59 사이의 시각을 입력해 주세요');
     field.setAttribute('aria-invalid', 'true');
     field.focus();
     return;
   }
-  choose(time);
+  customAt = at;
+  pinned = at === null ? null : { mode: 'manual', at };
+  saveTime(at === null ? null : koreanMinutes(at));
+  setManual(false);
+  render();
+  drawOptions();
+  picker.focus({ preventScroll: true });
 };
+slider.oninput = render;
+document.addEventListener('walkingchange', render);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(refreshTimer);
+    return;
+  }
+  render();
+  if (Date.now() - snapshot > 95000) refresh();
+  else scheduleRefresh();
+});
+window.addEventListener('online', refresh);
 
-showScreen('home');
-// 화면은 로컬 데이터로 즉시 시작한다. 수업 중 통신이 끊어져도 입력과 계산을 유지한다.
+render();
+drawOptions();
+refresh();
 loadStop().then(stop => {
   if (!stop) return;
   [trip.walk, trip.pack, trip.buffer] = stop.values;
-  byId('walking').textContent = '도보 약 ' + trip.walk + '분';
-  byId('direction').textContent = stop.direction;
-  buses = timedSamples(stop.samples);
-  if (selectedBus && !selectedBus.live) {
-    selectedBus = buses.find(bus => bus.number === selectedBus.number) || buses[2];
-    scheduled = selectedBus.time;
-  }
-  if (!byId('list-view').hidden && byId('live').hidden) displayBuses(byId('samples'), buses);
-  showResult();
-}).catch(() => { /* data.js 기본값 유지 */ });
-
-let lastMinute = opened;
+  put('direction', stop.direction);
+  samples = asSamples(stop.samples);
+  render();
+  drawOptions();
+}).catch(() => { /* data.js의 기본값으로 계산한다. */ });
 setInterval(() => {
-  if (now() !== lastMinute) {
-    lastMinute = now();
-    showResult();
-    if (liveData && !document.hidden) {
-      if (Date.now() - liveData.updated > 95000) showLive();
-      else renderLive();
-    }
-  }
+  if (!document.hidden) render();
 }, 1000);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
-  showResult();
-  if (liveData && Date.now() - liveData.updated > 95000) showLive();
-});
