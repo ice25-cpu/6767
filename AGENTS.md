@@ -6,8 +6,9 @@
 - 한 번에 이슈 하나만 처리한다. 관련된 부분만 수정하고, 동작을 확인한 뒤 다음 이슈로 넘어간다.
 
 ## 사용 기술
-- HTML, CSS, 순수 JavaScript만 쓴다. 저장이 필요하면 `localStorage`만 쓴다.
-- Supabase, 서버, 외부 API, 프레임워크, 패키지 설치 없이 브라우저에서 실행한다.
+- GitHub Pages에 HTML, CSS, 순수 JavaScript로 배포한다. 직접 입력한 버스 시각은 해당 기기의 `localStorage`에만 둔다.
+- 공통 경로 설정과 샘플은 Supabase에서 읽고, 연결 실패 시 `data.js`를 쓴다. 실시간 조회는 Supabase의 `bus_arrivals`만 호출한다.
+- 브라우저에는 Supabase 공개용 키만 쓴다. 공공데이터 인증키는 서버의 Vault에 보관한다. 비밀 키를 커밋하지 않는다.
 - 지도에는 준비된 로컬 경로 데이터 한 개를 그린다. 미측정 경로와 시간은 시연용으로 표시한다.
 
 ## 구현 기준

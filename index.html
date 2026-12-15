@@ -7,6 +7,7 @@
   <title>버스 컷 · 정동고 하굣길</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="data.js"></script>
+  <script defer src="storage.js"></script>
   <script defer src="map.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -46,7 +47,7 @@
           <div class="marker"><i><svg><use href="#school"/></svg></i>정동고등학교</div>
         </div>
         <div class="anchor walk-label" style="left:210px;top:266px">
-          <span><svg><use href="#walk"/></svg>도보 약 8분</span>
+          <span><svg><use href="#walk"/></svg><b id="walking">도보 약 8분</b></span>
         </div>
       </div>
     </div>
@@ -69,7 +70,7 @@
       <div class="top">
         <header>
           <h1><span class="logo"><svg><use href="#bus"/></svg></span>버스 컷</h1>
-          <span class="demo">시연용 데이터</span>
+          <span class="demo" id="source">시연용 데이터</span>
           <div class="current"><svg><use href="#clock"/></svg><time id="now" aria-label="현재 시각"></time></div>
         </header>
         <nav aria-label="화면 선택">
@@ -78,8 +79,8 @@
           <button data-screen="list"><svg><use href="#list"/></svg>버스 목록</button>
         </nav>
         <div class="station">
-          <div><h2>정동고등학교건너 <span>09012</span></h2>
-            <p>율하교동편1 방면</p></div>
+          <div><h2><b id="stop-name">정동고등학교건너</b> <span>09012</span></h2>
+            <p id="direction">율하교동편1 방면</p></div>
           <button id="time-link" data-screen="register" title="도착 예정 시각 수정">
             <span id="chosen-label">버스 도착 예정</span>
             <strong><span id="chosen-time">--:--</span><svg><use href="#pencil"/></svg></strong>
@@ -116,8 +117,15 @@
         </form>
       </section>
       <section hidden class="sheet" id="list-view" aria-labelledby="list-title">
-        <div class="list-head"><h2 id="list-title">버스 도착 예정</h2><span>샘플 5개</span></div>
+        <div class="list-head">
+          <h2 id="list-title">샘플 5개</h2>
+          <button type="button" id="toggle-live">실시간 조회</button>
+        </div>
         <div id="samples"></div>
+        <div id="live" hidden>
+          <p id="live-status" role="status"></p>
+          <div id="arrivals"></div>
+        </div>
       </section>
     </section>
   </main>
