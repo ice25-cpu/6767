@@ -61,6 +61,7 @@ const routePoints = Array.from({ length: Math.ceil(routeLength / 4) + 1 }, (_, i
 let moveX = 0;
 let moveY = 0;
 let mapOrigin = { x: 0, y: 0 };
+let previousScale = 1;
 const mobileMap = window.matchMedia('(max-width: 780px)');
 const sheetToggle = document.getElementById('sheet-toggle');
 const sheetContent = document.getElementById('sheet-content');
@@ -74,7 +75,31 @@ function setPanelCollapsed(collapsed) {
   sheetContent.inert = collapsed;
 }
 
-sheetToggle.onclick = () => setPanelCollapsed(!mainPanel.classList.contains('panel-collapsed'));
+let sheetGesture = null;
+let swipedSheet = false;
+sheetToggle.onpointerdown = event => {
+  if (!mobileMap.matches || !event.isPrimary || event.button !== 0) return;
+  swipedSheet = false;
+  sheetGesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  sheetToggle.setPointerCapture(event.pointerId);
+};
+sheetToggle.onpointerup = event => {
+  if (sheetGesture?.id !== event.pointerId) return;
+  const dx = event.clientX - sheetGesture.x;
+  const dy = event.clientY - sheetGesture.y;
+  sheetGesture = null;
+  if (Math.abs(dy) < 20 || Math.abs(dy) < Math.abs(dx)) return;
+  swipedSheet = true;
+  setPanelCollapsed(dy > 0);
+};
+sheetToggle.onlostpointercapture = () => { sheetGesture = null; };
+sheetToggle.onclick = event => {
+  if (swipedSheet && event.detail) {
+    swipedSheet = false;
+    return;
+  }
+  setPanelCollapsed(!mainPanel.classList.contains('panel-collapsed'));
+};
 mobileMap.addEventListener('change', event => {
   if (!event.matches) setPanelCollapsed(false);
 });
@@ -105,8 +130,14 @@ function drawMap(pinch) {
   if (pinch) {
     const anchorX = pinch.previous.x - bounds.left;
     const anchorY = pinch.previous.y - bounds.top;
-    moveX = pinch.current.x - bounds.left + (mapOrigin.x - anchorX) * pinch.ratio - baseX;
-    moveY = pinch.current.y - bounds.top + (mapOrigin.y - anchorY) * pinch.ratio - baseY;
+    const ratio = scale / previousScale;
+    const dx = mapOrigin.x - anchorX;
+    const dy = mapOrigin.y - anchorY;
+    const turnCos = Math.cos(pinch.turn);
+    const turnSin = Math.sin(pinch.turn);
+    // 두 손가락의 중심에 있던 지도 지점을 같은 위치에 유지한다.
+    moveX = pinch.current.x - bounds.left + (dx * turnCos - dy * turnSin) * ratio - baseX;
+    moveY = pinch.current.y - bounds.top + (dx * turnSin + dy * turnCos) * ratio - baseY;
   }
   const limit = Math.max(width, height) * zoom;
   moveX = Math.max(-limit, Math.min(limit, moveX));
@@ -114,6 +145,7 @@ function drawMap(pinch) {
   const x = baseX + moveX;
   const y = baseY + moveY;
   mapOrigin = { x, y };
+  previousScale = scale;
   const angle = rotation - 180;
   world.style.transform = 'translate(' + x + 'px,' + y + 'px) rotate(' + angle + 'deg) scale(' + scale + ')';
   world.style.setProperty('--upright', -angle + 'deg');
@@ -147,10 +179,17 @@ zoomOut.onclick = () => { zoom = Math.max(0.75, zoom - 0.25); drawMap(); };
 
 const pointers = new Map();
 let tapStart = null;
+let twistStart = 0;
+let twisting = false;
 
 function fingerPair() {
   const [a, b] = pointers.values();
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, spread: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+  return {
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+    spread: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    angle: Math.atan2(b.y - a.y, b.x - a.x)
+  };
 }
 
 canvas.onpointerdown = event => {
@@ -159,6 +198,10 @@ canvas.onpointerdown = event => {
   tapStart = pointers.size ? null : point;
   pointers.set(event.pointerId, point);
   canvas.setPointerCapture(event.pointerId);
+  if (pointers.size === 2) {
+    twistStart = fingerPair().angle;
+    twisting = false;
+  }
 };
 canvas.onpointermove = event => {
   const previous = pointers.get(event.pointerId);
@@ -169,10 +212,17 @@ canvas.onpointermove = event => {
   pointers.set(event.pointerId, point);
   if (before) {
     const after = fingerPair();
-    const nextZoom = Math.min(2.5, Math.max(.75, zoom * after.spread / before.spread));
-    const ratio = nextZoom / zoom;
-    zoom = nextZoom;
-    drawMap({ previous: before, current: after, ratio });
+    zoom = Math.min(2.5, Math.max(.75, zoom * after.spread / before.spread));
+    const change = after.angle - (twisting ? before.angle : twistStart);
+    const angle = Math.atan2(Math.sin(change), Math.cos(change));
+    let turn = 0;
+    if (twisting || Math.abs(angle) >= Math.PI / 24) {
+      if (!twisting) canvas.dispatchEvent(new Event('manualrotation'));
+      twisting = true;
+      turn = angle;
+      rotation = (rotation + turn * 180 / Math.PI + 360) % 360;
+    }
+    drawMap({ previous: before, current: after, turn });
   } else if (!tapStart) {
     moveX += point.x - previous.x;
     moveY += point.y - previous.y;

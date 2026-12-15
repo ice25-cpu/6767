@@ -170,10 +170,21 @@ function receiveOrientation(event) {
   acceptBearing(compass + (screen.orientation?.angle || 0));
 }
 
-function useFixedOrientation(angle) {
+function stopFollowingHeading() {
   headingMode = false;
+  followingHeading = false;
   lastHeading = null;
   clearTimeout(orientationTimer);
+}
+
+canvas.addEventListener('manualrotation', () => {
+  stopFollowingHeading();
+  rotate.title = '지도 방향 맞추기';
+  rotate.setAttribute('aria-label', rotate.title);
+});
+
+function useFixedOrientation(angle) {
+  stopFollowingHeading();
   setOrientation(angle);
   rotate.title = angle === 0 ? '정류장을 위로 보기' : '북쪽을 위로 보기';
   rotate.setAttribute('aria-label', rotate.title);

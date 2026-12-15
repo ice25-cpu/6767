@@ -25,14 +25,11 @@ async function request(path, post = false) {
 const validRoute = number => typeof number === 'string' && /^[가-힣0-9-]{1,8}$/.test(number);
 
 async function loadStop() {
-  const [stop] = await request('bus_stops?stop_code=eq.09012&select=stop_name,direction,walk_minutes,pack_minutes,buffer_minutes,bus_samples(route_no,after_minutes)');
+  const [stop] = await request('bus_stops?stop_code=eq.09012&select=stop_name,direction,walk_minutes,pack_minutes,buffer_minutes');
   if (stop?.stop_name !== '정동고등학교건너' || typeof stop.direction !== 'string') return null;
   const values = [stop.walk_minutes, stop.pack_minutes, stop.buffer_minutes];
   if (values.some(n => !Number.isInteger(n) || n < 0 || n > 60) || !stop.walk_minutes) return null;
-  const samples = stop.bus_samples.map(row => ({ number: row.route_no, after: row.after_minutes }));
-  if (samples.length !== 5 || samples.some(bus => !validRoute(bus.number) ||
-      !Number.isInteger(bus.after) || bus.after < 1 || bus.after > 90)) return null;
-  return { values, direction: stop.direction, samples: samples.sort((a,b) => a.after - b.after) };
+  return { values, direction: stop.direction };
 }
 
 async function loadLive() {

@@ -1,8 +1,8 @@
-# 버스 컷 작업 지침
+# 정동하교버스 작업 지침
 
 - 현재 요구사항은 `prd.md`를 따른다. 한 번에 이슈 하나를 처리한다.
 - GitHub Pages에 HTML, CSS, 순수 JavaScript로 배포한다.
-- 공통 경로 설정과 샘플은 Supabase에서 읽는다. 연결이 끊기면 `data.js`를 쓴다.
+- 공통 경로 설정은 Supabase에서 읽는다. 연결이 끊기면 `data.js`의 도보·정리·여유 시간을 쓴다.
 - 실시간 조회는 Supabase의 `bus_arrivals`를 사용하고 화면이 보일 때 자동으로 갱신한다.
 - 브라우저에는 Supabase 공개용 키만 둔다. 대구 버스 인증키는 서버의 Vault에서 관리한다.
 - 시각 직접 입력 값은 해당 기기의 `localStorage`에 저장한다. GPS 좌표는 브라우저에서만 처리한다.
