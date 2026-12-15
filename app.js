@@ -3,10 +3,13 @@
 const byId = id => document.getElementById(id);
 const picker = byId('bus-picker');
 const slider = byId('delay');
-const busJourney = document.querySelector('.arrival');
-const busTrack = document.querySelector('.bus-track');
-const movingBus = document.querySelector('.bus-approach');
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const arrivalRow = byId('arrival-row');
+const busRows = Array.from({ length: 3 }, () => {
+  const row = arrivalRow.content.firstElementChild.cloneNode(true);
+  byId('arrivals').append(row);
+  return { row, name: row.querySelector('.bus-name'), eta: row.querySelector('.bus-eta'),
+    track: row.querySelector('.bus-track') };
+});
 const form = byId('register');
 const field = byId('scheduled');
 const minute = 60000;
@@ -106,6 +109,34 @@ function timeLabel(milliseconds, countdown = false) {
   return Math.floor(seconds / 60) + '분' + (countdown ? ' 후' : '');
 }
 
+function drawArrivalRows(bus, live, now, expired) {
+  const pool = live.length ? live : samples.filter(sample => sample.at > now);
+  const key = optionKey(bus);
+  const others = pool.filter(candidate => optionKey(candidate) !== key);
+  const shown = [bus, ...others.slice(0, 2)].sort((a, b) => a.at - b.at);
+  busRows.forEach(({ row, name, eta, track }, index) => {
+    const entry = shown[index];
+    row.hidden = !entry;
+    if (!entry) return;
+    const active = optionKey(entry) === key;
+    const outdated = active && expired;
+    const delta = entry.at - now;
+    const number = entry.mode === 'manual' ? '직접 입력' : entry.number + '번';
+    const status = outdated ? '갱신 필요' : delta < 0 ? '시간 지남' : timeLabel(delta, true);
+    if (name.textContent !== number) name.textContent = number;
+    if (eta.textContent !== status) eta.textContent = status;
+    row.setAttribute('aria-pressed', String(active));
+    const source = entry.mode === 'sample' ? '샘플, ' : '';
+    row.setAttribute('aria-label', source + number + ' ' + clock(entry.at) + ', ' + status);
+    row.dataset.mode = entry.mode;
+    row.dataset.inactive = String(outdated || delta < 0);
+    row.dataset.arriving = String(!outdated && delta >= 0 && delta < minute);
+    const progress = Math.max(0, Math.min(1, 1 - delta / (20 * minute)));
+    track.style.setProperty('--arrival-progress', progress * 100 + '%');
+    row.onclick = () => selectBus(entry);
+  });
+}
+
 function render() {
   const now = Date.now();
   const plan = walkingPlan();
@@ -117,10 +148,10 @@ function render() {
     if (options.has(optionKey(bus))) picker.value = optionKey(bus);
     else drawOptions();
   }
-  const activeLive = !!liveBuses(now).length;
+  const live = liveBuses(now);
+  const activeLive = live.length > 0;
   const mode = bus.mode;
-  const expired = mode === 'live' && !liveBuses(now).includes(bus) && bus.at >= now;
-  const delta = bus.at - now;
+  const expired = mode === 'live' && !live.includes(bus) && bus.at >= now;
   const walk = plan.walk;
   const pack = plan.pack;
   const arrival = now + (extra + walk + pack) * minute;
@@ -139,15 +170,7 @@ function render() {
   slider.style.setProperty('--fill', (extra / Number(slider.max) * 100) + '%');
   slider.setAttribute('aria-valuetext', !extra ? '지금 출발 준비' : extra + '분 더 머물기');
   put('walking', routeDistance === null ? '도보 약 ' + walk + '분' : walk ? '남은 도보 약 ' + walk + '분' : '정류장 근처');
-  put('arrival-caption', mode === 'sample' ? '샘플 버스 도착 예정' : mode === 'manual' ? '입력한 버스 시각' : '버스 도착 예정');
-  put('countdown', expired ? '정보 갱신 필요' : timeLabel(delta, true));
-  busJourney.dataset.bus = String(!expired);
-  busJourney.dataset.arriving = String(!expired && delta >= 0 && delta < minute);
-  const progress = Math.max(0, Math.min(1, 1 - delta / (20 * minute)));
-  busTrack.style.setProperty('--arrival-progress', progress * 100 + '%');
-  if (changedBus && !expired && !reduceMotion.matches && movingBus.animate) {
-    movingBus.animate([{ opacity: .6, transform: 'translateX(-13px)' }, { opacity: 1 }], { duration: 520, easing: 'ease-out' });
-  }
+  drawArrivalRows(bus, live, now, expired);
 
   document.body.dataset.status = expired ? 'unknown' : ready ? 'ready' : margin >= 0 ? 'tight' : 'late';
   const duration = timeLabel(Math.abs(margin));
@@ -211,8 +234,7 @@ function setManual(open) {
   }
 }
 
-picker.onchange = () => {
-  const bus = options.get(picker.value);
+function selectBus(bus) {
   if (!bus) return;
   pinned = bus;
   if (bus.mode !== 'manual') {
@@ -221,7 +243,8 @@ picker.onchange = () => {
   }
   render();
   drawOptions();
-};
+}
+picker.onchange = () => selectBus(options.get(picker.value));
 byId('edit-time').onclick = () => setManual(form.hidden);
 byId('cancel-time').onclick = () => { setManual(false); byId('edit-time').focus(); };
 field.oninput = () => { put('hint', ''); field.removeAttribute('aria-invalid'); };

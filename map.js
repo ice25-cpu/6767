@@ -47,7 +47,9 @@ for (const [x, y, angle] of [[209, 277, 10], [224, 198, -28], [185, 134, -71], [
 }
 
 let zoom = 1;
-let rotation = 180;
+// 최초에는 학교와 정류장 중심점을 이은 방향이 화면에서 위를 향한다.
+const routeBearing = 180 + Math.atan2(203, 314 - 5.55) * 180 / Math.PI;
+let rotation = routeBearing;
 let followingHeading = false;
 const routePath = document.getElementById('line');
 const routeLength = routePath.getTotalLength();
@@ -58,14 +60,32 @@ const routePoints = Array.from({ length: Math.ceil(routeLength / 4) + 1 }, (_, i
 });
 let moveX = 0;
 let moveY = 0;
+let mapOrigin = { x: 0, y: 0 };
+const mobileMap = window.matchMedia('(max-width: 780px)');
+const sheetToggle = document.getElementById('sheet-toggle');
+const sheetContent = document.getElementById('sheet-content');
+const mainPanel = canvas.parentElement;
 
-function drawMap() {
+function setPanelCollapsed(collapsed) {
+  mainPanel.classList.toggle('panel-collapsed', collapsed);
+  sheetToggle.setAttribute('aria-expanded', String(!collapsed));
+  sheetToggle.setAttribute('aria-label', collapsed ? '버스 패널 열기' : '버스 패널 접기');
+  if (collapsed && sheetContent.contains(document.activeElement)) sheetToggle.focus({ preventScroll: true });
+  sheetContent.inert = collapsed;
+}
+
+sheetToggle.onclick = () => setPanelCollapsed(!mainPanel.classList.contains('panel-collapsed'));
+mobileMap.addEventListener('change', event => {
+  if (!event.matches) setPanelCollapsed(false);
+});
+
+function drawMap(pinch) {
   const rect = viewport.getBoundingClientRect();
   const width = rect.width;
   const height = rect.height;
   if (!width || !height) return;
   const compact = height < 255;
-  const mobile = window.matchMedia('(max-width: 780px)').matches;
+  const mobile = mobileMap.matches;
   const radians = rotation * Math.PI / 180;
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
@@ -79,8 +99,21 @@ function drawMap() {
   const marginY = height < 190 ? 100 : compact ? 121 : 146;
   const scale = Math.min(2.05, Math.max(90, width - marginX) / Math.max(90, right-left),
     Math.max(65, height - marginY) / Math.max(65, bottom-top)) * zoom;
-  const x = rect.left + width / 2 - (left + right) / 2 * scale + moveX - (mobile ? 7 : 0);
-  const y = rect.top + (height - 8) / 2 - (top + bottom) / 2 * scale + moveY;
+  const bounds = canvas.getBoundingClientRect();
+  const baseX = rect.left - bounds.left + width / 2 - (left + right) / 2 * scale - (mobile ? 7 : 0);
+  const baseY = rect.top - bounds.top + (height - 8) / 2 - (top + bottom) / 2 * scale;
+  if (pinch) {
+    const anchorX = pinch.previous.x - bounds.left;
+    const anchorY = pinch.previous.y - bounds.top;
+    moveX = pinch.current.x - bounds.left + (mapOrigin.x - anchorX) * pinch.ratio - baseX;
+    moveY = pinch.current.y - bounds.top + (mapOrigin.y - anchorY) * pinch.ratio - baseY;
+  }
+  const limit = Math.max(width, height) * zoom;
+  moveX = Math.max(-limit, Math.min(limit, moveX));
+  moveY = Math.max(-limit, Math.min(limit, moveY));
+  const x = baseX + moveX;
+  const y = baseY + moveY;
+  mapOrigin = { x, y };
   const angle = rotation - 180;
   world.style.transform = 'translate(' + x + 'px,' + y + 'px) rotate(' + angle + 'deg) scale(' + scale + ')';
   world.style.setProperty('--upright', -angle + 'deg');
@@ -112,18 +145,48 @@ function setOrientation(bearing, following = false) {
 zoomIn.onclick = () => { zoom = Math.min(2.5, zoom + 0.25); drawMap(); };
 zoomOut.onclick = () => { zoom = Math.max(0.75, zoom - 0.25); drawMap(); };
 
-let drag = null;
+const pointers = new Map();
+let tapStart = null;
+
+function fingerPair() {
+  const [a, b] = pointers.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, spread: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+}
+
 canvas.onpointerdown = event => {
-  if (!event.isPrimary || event.button !== 0) return;
-  drag = { x: event.clientX - moveX, y: event.clientY - moveY };
+  if (event.button !== 0 || pointers.size >= 2) return;
+  const point = { x: event.clientX, y: event.clientY };
+  tapStart = pointers.size ? null : point;
+  pointers.set(event.pointerId, point);
   canvas.setPointerCapture(event.pointerId);
 };
 canvas.onpointermove = event => {
-  if (!drag || !canvas.hasPointerCapture(event.pointerId)) return;
-  const limit = Math.min(viewport.clientHeight, viewport.clientWidth) * 0.45 * zoom;
-  moveX = Math.max(-limit, Math.min(limit, event.clientX - drag.x));
-  moveY = Math.max(-limit, Math.min(limit, event.clientY - drag.y));
-  drawMap();
+  const previous = pointers.get(event.pointerId);
+  if (!previous) return;
+  const point = { x: event.clientX, y: event.clientY };
+  if (tapStart && Math.hypot(point.x - tapStart.x, point.y - tapStart.y) > 7) tapStart = null;
+  const before = pointers.size === 2 ? fingerPair() : null;
+  pointers.set(event.pointerId, point);
+  if (before) {
+    const after = fingerPair();
+    const nextZoom = Math.min(2.5, Math.max(.75, zoom * after.spread / before.spread));
+    const ratio = nextZoom / zoom;
+    zoom = nextZoom;
+    drawMap({ previous: before, current: after, ratio });
+  } else if (!tapStart) {
+    moveX += point.x - previous.x;
+    moveY += point.y - previous.y;
+    drawMap();
+  }
 };
-canvas.onlostpointercapture = () => { drag = null; };
-new ResizeObserver(fitRoute).observe(viewport);
+canvas.onpointerup = event => {
+  if (!pointers.delete(event.pointerId)) return;
+  if (tapStart && mobileMap.matches) setPanelCollapsed(true);
+  tapStart = null;
+};
+function cancelPointer(event) {
+  if (pointers.delete(event.pointerId)) tapStart = null;
+}
+canvas.onpointercancel = cancelPointer;
+canvas.onlostpointercapture = cancelPointer;
+new ResizeObserver(() => drawMap()).observe(viewport);

@@ -180,7 +180,7 @@ function useFixedOrientation(angle) {
 }
 
 rotate.onclick = async () => {
-  if (headingMode || rotation === 0) return useFixedOrientation(followingHeading ? 0 : 180);
+  if (headingMode || rotation === 0) return useFixedOrientation(followingHeading ? 0 : routeBearing);
   const orientation = window.DeviceOrientationEvent;
   if (!orientation) return useFixedOrientation(0);
   if (typeof orientation.requestPermission === 'function') {
